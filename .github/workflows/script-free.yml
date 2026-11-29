@@ -1,0 +1,30 @@
+name: Script-free installation
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/script-free.yml'
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Test installation without lifecycle scripts
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/lab" --ignore-scripts --no-audit --no-fund agent-browser@0.45.0
+          AB="$RUNNER_TEMP/lab/node_modules/.bin/agent-browser"
+          "$AB" --version | grep -F '0.45.0'
+          "$AB" install
+          mkdir -p "$RUNNER_TEMP/site"
+          echo '<h1>SCRIPT_FREE_OK</h1>' > "$RUNNER_TEMP/site/index.html"
+          python3 -m http.server 8765 --directory "$RUNNER_TEMP/site" --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap '"$AB" close --all || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          export AGENT_BROWSER_ALLOWED_DOMAINS=127.0.0.1
+          "$AB" open http://127.0.0.1:8765/
+          "$AB" snapshot | grep -F SCRIPT_FREE_OK
+          "$AB" close
+          echo 'PASS npm lifecycle scripts disabled; explicit browser installation and smoke test'
