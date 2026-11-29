@@ -1,0 +1,35 @@
+name: Dynamic content benchmark
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/dynamic.yml'
+permissions: {}
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Compare dynamic extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/lab" --no-audit --no-fund agent-browser@0.45.0
+          export AB="$RUNNER_TEMP/lab/node_modules/.bin/agent-browser"
+          "$AB" install
+          mkdir -p "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site"
+          echo '<h1 id="result">LOADING</h1><script>fetch("/data.txt").then(r=>r.text()).then(t=>document.querySelector("#result").textContent=t)</script>' > index.html
+          echo DYNAMIC_RESULT_789 > data.txt
+          python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap '"$AB" close --all || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          curl -fsS http://127.0.0.1:8765/ > raw.html
+          if grep -F DYNAMIC_RESULT_789 raw.html; then exit 1; fi
+          "$AB" open http://127.0.0.1:8765/
+          "$AB" wait --text DYNAMIC_RESULT_789
+          "$AB" snapshot | grep -F DYNAMIC_RESULT_789
+          curl -fsS http://127.0.0.1:8765/data.txt | grep -Fx DYNAMIC_RESULT_789
+          "$AB" close
+          echo 'PASS browser renders dynamic content; known endpoint also works'
