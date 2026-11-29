@@ -1,0 +1,43 @@
+name: Policy discrepancy diagnostic
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/policy-diagnostic.yml'
+permissions: {}
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Install and diagnose
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/lab" --no-audit --no-fund agent-browser@0.45.0
+          AB="$RUNNER_TEMP/lab/node_modules/.bin/agent-browser"
+          "$AB" install
+          mkdir -p "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site"
+          echo '<p id="marker">UNCHANGED</p>' > index.html
+          echo '{"default":"allow","deny":["eval","click"]}' > "$RUNNER_TEMP/policy.json"
+          python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap '"$AB" close --all || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          for mode in control env explicit; do
+            echo "MODE=$mode"
+            args=(--session "$mode" --json)
+            unset AGENT_BROWSER_ACTION_POLICY
+            if [ "$mode" = env ]; then export AGENT_BROWSER_ACTION_POLICY="$RUNNER_TEMP/policy.json"; fi
+            if [ "$mode" = explicit ]; then args+=(--action-policy "$RUNNER_TEMP/policy.json"); fi
+            "$AB" "${args[@]}" open http://127.0.0.1:8765/
+            set +e
+            "$AB" "${args[@]}" eval 'document.querySelector("#marker").textContent="CHANGED"' > "$mode.json" 2>&1
+            rc=$?
+            set -e
+            echo "EVAL_EXIT=$rc"
+            cat "$mode.json"
+            "$AB" "${args[@]}" get text '#marker'
+            "$AB" "${args[@]}" close
+          done
