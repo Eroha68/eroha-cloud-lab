@@ -1,0 +1,47 @@
+name: Synthetic efficiency benchmark
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/benchmark.yml'
+permissions: {}
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Compare equivalent read tasks
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/lab" --no-audit --no-fund agent-browser@0.45.0
+          export AB="$RUNNER_TEMP/lab/node_modules/.bin/agent-browser"
+          "$AB" install
+          mkdir -p "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site"
+          echo '<html><body><h1>LAB_BENCHMARK_123</h1></body></html>' > index.html
+          python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap '"$AB" close --all || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          python3 - <<'PY'
+          import os, subprocess, time, statistics
+          ab=os.environ['AB']
+          url='http://127.0.0.1:8765/'
+          def run(args):
+              return subprocess.check_output(args,stderr=subprocess.PIPE)
+          run([ab,'open',url])
+          results={'curl':[],'agent_browser':[]}
+          sizes={k:[] for k in results}
+          for i in range(10):
+              for name in (list(results) if i%2==0 else list(reversed(results))):
+                  t=time.perf_counter()
+                  out=run(['curl','-fsS',url] if name=='curl' else [ab,'snapshot'])
+                  assert b'LAB_BENCHMARK_123' in out
+                  results[name].append((time.perf_counter()-t)*1000)
+                  sizes[name].append(len(out))
+          for name in results:
+              print(name,'n=10','median_ms=',round(statistics.median(results[name]),2),'median_bytes=',statistics.median(sizes[name]),'correct=10/10')
+          run([ab,'close'])
+          print('Scope: warm static read only; no inference about subscription limits')
+          PY
