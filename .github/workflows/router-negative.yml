@@ -1,0 +1,50 @@
+name: Router negative integration
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/router-negative.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify fail closed and bounded calls
+        run: |
+          python3 -B - <<'PY'
+          from router_v2 import execute
+          from http.server import HTTPServer, BaseHTTPRequestHandler
+          from threading import Thread
+          from urllib.request import urlopen
+          from urllib.error import URLError
+          calls=[]
+          class Handler(BaseHTTPRequestHandler):
+              def do_GET(self):
+                  calls.append(self.path)
+                  self.send_response(503)
+                  self.end_headers()
+          server=HTTPServer(('127.0.0.1',0),Handler)
+          Thread(target=server.serve_forever,daemon=True).start()
+          def http():
+              try:
+                  with urlopen('http://127.0.0.1:'+str(server.server_port)+'/',timeout=2) as r:
+                      return r.read().decode()
+              except URLError as e:
+                  raise ConnectionError() from e
+          task=dict(authorized=True,synthetic=True,dynamic=True,known_endpoint=True)
+          try:
+              assert execute(task,{'HTTP':http},'EXPECTED')==('NO_VALID_RESULT',[('HTTP','RETRYABLE_FAILURE'),('BROWSER_LAB','UNAVAILABLE')])
+              assert len(calls)==1
+              for extra,status in [({'private':True},'LOCAL_REVIEW'),({'write':True},'APPROVAL_REQUIRED'),({'authorized':False},'BLOCK'),({'synthetic':False},'REVIEW_REQUIRED')]:
+                  assert execute(task|extra,{'HTTP':http,'BROWSER_LAB':http},'EXPECTED')==(status,[])
+              assert len(calls)==1
+              print('PASS real HTTP failure, unavailable fallback, zero unauthorized requests')
+          finally:
+              server.shutdown()
+              server.server_close()
+          PY
