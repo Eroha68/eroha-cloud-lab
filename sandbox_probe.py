@@ -8,6 +8,7 @@ try:
     run("--executable-path","/usr/bin/google-chrome","open","http://127.0.0.1:8765/")
     assert run("get","text","h1").strip()=="INTEGRATED_OK"
     count=0
+    protected=0
     for p in pathlib.Path("/proc").iterdir():
         if not p.name.isdigit(): continue
         try:
@@ -16,6 +17,7 @@ try:
             args=(p/"cmdline").read_bytes().split(b"\0")
             print("worker process",p.name,status.get("Name","").strip(),"arg_count",len(args),"type_flags",[repr(a) for a in args if b"type" in a and len(a)<100],"Seccomp",status.get("Seccomp","").strip(),"NoNewPrivs",status.get("NoNewPrivs","").strip())
             assert b"--no-sandbox" not in args
+            if status.get("Name","").strip()=="chrome" and status.get("Seccomp","").strip()=="2" and status.get("NoNewPrivs","").strip()=="1": protected+=1
             if not any(a.startswith(b"--type=renderer") for a in args): continue
             status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
             print("renderer",p.name,"Seccomp",status["Seccomp"].strip(),"NoNewPrivs",status["NoNewPrivs"].strip())
@@ -23,6 +25,8 @@ try:
             assert status["NoNewPrivs"].strip()=="1"
             count+=1
         except (FileNotFoundError,ProcessLookupError): continue
+    print("PROTECTED_CHROME_PROCESSES",protected)
+    assert protected>0
     assert count>0
     print("PASS_RENDERER_SECCOMP_AND_NO_NEW_PRIVS",count)
 finally:
