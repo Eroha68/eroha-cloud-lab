@@ -1,0 +1,30 @@
+name: Package integrity verification
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/integrity.yml'
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify pinned npm archive without executing package
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --max-time 30 https://registry.npmjs.org/agent-browser/-/agent-browser-0.45.0.tgz -o package.tgz
+          python3 - <<'PY'
+          import hashlib,base64,tarfile,json
+          expected='sha512-lzdtbRwTthLy/2FyxYBWpiI7rg6CGojoVjym1UP59hWwdTYDGSO13XwzQiEvYaInvDstHmNC5UBW7rXp6vMXMA=='
+          with open('package.tgz','rb') as f:
+              actual='sha512-'+base64.b64encode(hashlib.file_digest(f,'sha512').digest()).decode()
+          assert actual==expected, 'archive integrity mismatch'
+          with tarfile.open('package.tgz','r:gz') as t:
+              p=json.load(t.extractfile('package/package.json'))
+          assert p['name']=='agent-browser' and p['version']=='0.45.0'
+          print('PASS pinned archive SHA512 and package identity')
+          print(json.dumps({k:p.get(k) for k in ['dependencies','optionalDependencies','scripts']},sort_keys=True))
+          PY
