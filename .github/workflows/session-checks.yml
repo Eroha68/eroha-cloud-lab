@@ -1,0 +1,48 @@
+name: Independent session and boundary checks
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/session-checks.yml'
+permissions: {}
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Run independent checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/lab" --no-audit --no-fund agent-browser@0.45.0
+          AB="$RUNNER_TEMP/lab/node_modules/.bin/agent-browser"
+          "$AB" install
+          mkdir -p "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site"
+          echo '<h1>UNTRUSTED_SYNTHETIC_TEXT</h1>' > index.html
+          python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap '"$AB" close --all || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          "$AB" --session alpha open http://127.0.0.1:8765/
+          "$AB" --session alpha --content-boundaries --json snapshot > boundary.json
+          python3 - <<'PY'
+          import json
+          d=json.load(open('boundary.json'))
+          assert d['success'] is True
+          assert d['_boundary']['nonce']
+          assert d['_boundary']['origin'].startswith('http://127.0.0.1:8765')
+          assert 'UNTRUSTED_SYNTHETIC_TEXT' in str(d['data'])
+          print('PASS boundary metadata subtest')
+          PY
+          "$AB" --session alpha eval 'localStorage.setItem("lab_marker","ALPHA_ONLY")'
+          "$AB" --session alpha eval 'localStorage.getItem("lab_marker")' | grep -F ALPHA_ONLY
+          "$AB" --session beta open http://127.0.0.1:8765/
+          "$AB" --session beta eval 'localStorage.getItem("lab_marker") === null' | grep -Fx true
+          echo 'PASS synthetic session separation'
+          "$AB" --session alpha close
+          "$AB" --session beta close
+          "$AB" --session alpha open http://127.0.0.1:8765/
+          "$AB" --session alpha eval 'localStorage.getItem("lab_marker") === null' | grep -Fx true
+          "$AB" --session alpha close
+          echo 'PASS storage cleanup subtest'
