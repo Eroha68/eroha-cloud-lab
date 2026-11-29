@@ -1,8 +1,9 @@
-import os,subprocess,pathlib
+import os,subprocess,pathlib,pwd
+uid=pwd.getpwnam('eroha_worker').pw_uid
 env={"HOME":"/opt/eroha-lab/home","PATH":"/opt/eroha-lab:/usr/bin:/bin","AGENT_BROWSER_ALLOWED_DOMAINS":"127.0.0.1"}
 ab="/opt/eroha-lab/node_modules/.bin/agent-browser"
 def run(*args):
-    return subprocess.check_output([ab,"--session","sandboxprobe",*args],env=env,text=True,timeout=30)
+    return subprocess.check_output(['/usr/bin/sudo','-u','eroha_worker','/usr/bin/env','-i',*[k+'='+v for k,v in env.items()],ab,"--session","sandboxprobe",*args],env=env,text=True,timeout=30)
 try:
     run("--executable-path","/usr/bin/google-chrome","open","http://127.0.0.1:8765/")
     assert run("get","text","h1").strip()=="INTEGRATED_OK"
@@ -11,11 +12,11 @@ try:
         if not p.name.isdigit(): continue
         try:
             status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
-            if int(status["Uid"].split()[0])!=os.getuid(): continue
+            if int(status["Uid"].split()[0])!=uid: continue
             args=(p/"cmdline").read_bytes().split(b"\0")
-            print("worker process",p.name,status.get("Name","").strip(),"renderer",b"--type=renderer" in args)
+            print("worker process",p.name,status.get("Name","").strip(),"renderer",any(a.startswith(b"--type=renderer") for a in args))
             assert b"--no-sandbox" not in args
-            if b"--type=renderer" not in args: continue
+            if not any(a.startswith(b"--type=renderer") for a in args): continue
             status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
             print("renderer",p.name,"Seccomp",status["Seccomp"].strip(),"NoNewPrivs",status["NoNewPrivs"].strip())
             assert status["Seccomp"].strip()=="2"
