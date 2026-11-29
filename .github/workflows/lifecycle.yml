@@ -1,0 +1,66 @@
+name: Browser lifecycle cleanup
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/lifecycle.yml'
+      - 'hardened_broker.py'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exercise fixed operation under separate UID
+        run: |
+          set -euo pipefail
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin eroha_worker
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin eroha_client
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin eroha_other
+          sudo install -d -m 755 /opt/eroha-lab
+          sudo install -d -m 700 -o eroha_worker /opt/eroha-lab/home
+          sudo npm install --prefix /opt/eroha-lab --ignore-scripts --no-audit --no-fund agent-browser@0.45.0
+          sudo install -m 644 router_v2.py integrated_gate.py /opt/eroha-lab/
+          sudo install -m 755 "$(command -v node)" /opt/eroha-lab/node
+          sudo chmod 700 /opt/eroha-lab/node_modules
+          sudo chgrp eroha_worker /opt/eroha-lab/node_modules
+          sudo chmod 750 /opt/eroha-lab/node_modules
+          test -x /usr/bin/google-chrome
+          /usr/bin/google-chrome --version
+          mkdir -p "$RUNNER_TEMP/site"
+          echo '<h1>INTEGRATED_OK</h1>' > "$RUNNER_TEMP/site/index.html"
+          python3 -m http.server 8765 --directory "$RUNNER_TEMP/site" --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          sudo install -m 644 hardened_broker.py hardened_client.py /opt/eroha-lab/
+          sudo groupadd --system eroha_ipc
+          sudo usermod -a -G eroha_ipc eroha_client
+          sudo usermod -a -G eroha_ipc eroha_worker
+          sudo install -d -m 2750 -o eroha_worker -g eroha_ipc /opt/eroha-lab/ipc
+          sudo -u eroha_worker /usr/bin/python3 -I /opt/eroha-lab/hardened_broker.py &
+          broker=$!
+          for i in $(seq 1 20); do test ! -S /opt/eroha-lab/ipc/gate.sock || break; sleep 1; done
+          sudo -u eroha_client /usr/bin/python3 -I /opt/eroha-lab/hardened_client.py
+          wait "$broker"
+          echo "Worker processes after completion:"
+          ps -u eroha_worker -o pid,ppid,stat,comm || true
+          echo "Remaining worker sockets:"
+          sudo find /opt/eroha-lab/home /opt/eroha-lab/ipc -type s -print
+          sudo -u eroha_worker env HOME=/opt/eroha-lab/home PATH=/opt/eroha-lab:/usr/bin:/bin /opt/eroha-lab/node_modules/.bin/agent-browser session list
+          sudo rm -- /opt/eroha-lab/ipc/gate.sock
+          test ! -e /opt/eroha-lab/ipc/gate.sock
+          for i in $(seq 1 10); do if ! pgrep -u eroha_worker -r R,S,D,T,t,I >/dev/null; then break; fi; sleep 1; done
+          if pgrep -u eroha_worker -r R,S,D,T,t,I >/dev/null; then echo FAIL_LIVE_WORKER; exit 1; fi
+          echo PASS_NO_LIVE_WORKER_AND_IPC_REMOVED
+          if sudo -u eroha_worker /usr/bin/python3 -B /opt/eroha-lab/integrated_gate.py arbitrary; then exit 1; fi
+          if sudo -u eroha_client test -x /opt/eroha-lab/node_modules/.bin/agent-browser; then echo FAIL_CLIENT_EXEC; exit 1; fi
+          echo PASS_CLIENT_EXEC_DENIED
+          if sudo -u eroha_client test -r /opt/eroha-lab/home; then echo FAIL_CLIENT_HOME; exit 1; fi
+          echo PASS_CLIENT_HOME_DENIED
+          if sudo -u eroha_client test -w /opt/eroha-lab/integrated_gate.py; then exit 1; fi
+          echo 'PASS isolated worker, fixed operation, protected executable and home'
