@@ -1,0 +1,42 @@
+name: Platform archive inventory
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/platform-integrity.yml'
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Inspect platform archives without execution
+        run: |
+          python3 - <<'PY'
+          import urllib.request,json,hashlib,base64,tarfile,io
+          root='https://registry.npmjs.org/'
+          def fetch(url):
+              if not url.startswith(root): raise ValueError('unexpected registry')
+              with urllib.request.urlopen(url,timeout=30) as r:
+                  if not r.geturl().startswith(root): raise ValueError('unexpected redirect')
+                  data=r.read(100_000_001)
+                  assert len(data)<=100_000_000
+                  return data
+          meta=json.loads(fetch(root+'agent-browser/0.45.0'))
+          for name,version in sorted(meta['optionalDependencies'].items()):
+              assert version=='0.45.0'
+              p=json.loads(fetch(root+name.replace('/','%2f')+'/'+version))
+              data=fetch(p['dist']['tarball'])
+              actual='sha512-'+base64.b64encode(hashlib.sha512(data).digest()).decode()
+              assert actual==p['dist']['integrity']
+              with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as t:
+                  manifest=json.load(t.extractfile('package/package.json'))
+                  assert manifest['name']==name and manifest['version']==version
+                  print('PASS',name,actual,'bytes',len(data),'scripts',json.dumps(manifest.get('scripts')))
+          data=fetch(meta['dist']['tarball'])
+          assert 'sha512-'+base64.b64encode(hashlib.sha512(data).digest()).decode()=='sha512-lzdtbRwTthLy/2FyxYBWpiI7rg6CGojoVjym1UP59hWwdTYDGSO13XwzQiEvYaInvDstHmNC5UBW7rXp6vMXMA=='
+          with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as t:
+              script=t.extractfile('package/scripts/postinstall.js').read()
+              print('postinstall SHA256',hashlib.sha256(script).hexdigest())
+              print(script.decode()[:20000])
+          PY
