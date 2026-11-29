@@ -1,0 +1,35 @@
+name: OS isolation boundary
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/os-isolation.yml'
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify synthetic filesystem isolation
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin eroha_lab_worker
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin eroha_lab_client
+          root=$(mktemp -d)
+          chmod 755 "$root"
+          trap 'sudo rm -rf -- "$root"; sudo userdel eroha_lab_worker; sudo userdel eroha_lab_client' EXIT
+          sudo install -d -m 700 -o eroha_lab_worker "$root/worker"
+          sudo install -d -m 700 -o eroha_lab_client "$root/client"
+          printf 'SYNTHETIC_WORKER_MARKER' | sudo tee "$root/worker/marker" >/dev/null
+          printf 'SYNTHETIC_CLIENT_MARKER' | sudo tee "$root/client/marker" >/dev/null
+          sudo chown eroha_lab_worker "$root/worker/marker"
+          sudo chown eroha_lab_client "$root/client/marker"
+          sudo chmod 600 "$root/worker/marker" "$root/client/marker"
+          sudo -u eroha_lab_worker cat "$root/worker/marker" | grep -Fx SYNTHETIC_WORKER_MARKER
+          sudo -u eroha_lab_client cat "$root/client/marker" | grep -Fx SYNTHETIC_CLIENT_MARKER
+          if sudo -u eroha_lab_client cat "$root/worker/marker"; then exit 1; fi
+          if sudo -u eroha_lab_worker cat "$root/client/marker"; then exit 1; fi
+          if sudo -u eroha_lab_client touch "$root/worker/unauthorized"; then exit 1; fi
+          if sudo -u eroha_lab_worker touch "$root/client/unauthorized"; then exit 1; fi
+          echo 'PASS distinct UID synthetic filesystem read/write boundary'
