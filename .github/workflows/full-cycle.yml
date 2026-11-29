@@ -1,0 +1,51 @@
+name: Full cycle benchmark
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/full-cycle.yml'
+permissions: {}
+jobs:
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Compare fresh page retrieval
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/lab" --no-audit --no-fund agent-browser@0.45.0
+          export AB="$RUNNER_TEMP/lab/node_modules/.bin/agent-browser"
+          "$AB" install
+          mkdir -p "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site"
+          for i in $(seq 0 19); do printf '<h1>MARKER_%s_END</h1>' "$i" > "$i.html"; done
+          python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap '"$AB" close --all || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          python3 - <<'PY'
+          import os, subprocess, time, statistics
+          ab=os.environ['AB']
+          def run(args):
+              return subprocess.check_output(args,stderr=subprocess.PIPE)
+          base='http://127.0.0.1:8765/'
+          for mode in ['warm','cold']:
+              results={'curl':[],'agent_browser':[]}
+              if mode=='warm': run([ab,'open',base+'0.html'])
+              for i in range(10):
+                  url=base+str(i+10*(mode=='cold'))+'.html'
+                  marker=('MARKER_'+str(i+10*(mode=='cold'))+'_END').encode()
+                  for name in (list(results) if i%2==0 else list(reversed(results))):
+                      t=time.perf_counter()
+                      if name=='curl': out=run(['curl','-fsS',url])
+                      else:
+                          run([ab,'open',url])
+                          out=run([ab,'snapshot'])
+                          if mode=='cold': run([ab,'close'])
+                      assert marker in out
+                      results[name].append((time.perf_counter()-t)*1000)
+              for name,values in results.items():
+                  print(mode,name,'n=10','median_ms=',round(statistics.median(values),2),'correct=10/10')
+              if mode=='warm': run([ab,'close'])
+          PY
