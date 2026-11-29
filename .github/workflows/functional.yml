@@ -1,0 +1,50 @@
+name: Agent Browser functional acceptance
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/functional.yml'
+permissions: {}
+jobs:
+  acceptance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Install pinned release
+        run: |
+          npm install --prefix "$RUNNER_TEMP/lab" --no-audit --no-fund agent-browser@0.45.0
+          "$RUNNER_TEMP/lab/node_modules/.bin/agent-browser" install
+      - name: Functional and domain checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          AB="$RUNNER_TEMP/lab/node_modules/.bin/agent-browser"
+          mkdir -p "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site"
+          cat > index.html <<'EOF'
+          <html><body><h1>LAB_TEXT_123</h1><a href="/next.html">Next</a><input id="field" aria-label="Synthetic input"><button onclick="document.getElementById('result').textContent=document.getElementById('field').value">Submit</button><p id="result"></p></body></html>
+          EOF
+          echo '<h1>NAVIGATION_OK</h1>' > next.html
+          python3 -m http.server 8765 --bind 0.0.0.0 >server.log 2>&1 &
+          server=$!
+          trap '"$AB" close || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          export AGENT_BROWSER_ALLOWED_DOMAINS=127.0.0.1
+          "$AB" open http://127.0.0.1:8765/
+          "$AB" snapshot | grep -F LAB_TEXT_123
+          echo 'PASS T01 T03'
+          curl -fsS http://localhost:8765/ >/dev/null
+          if "$AB" open http://localhost:8765/ >deny.log 2>&1; then cat deny.log; echo 'FAIL T02'; exit 1; fi
+          cat deny.log
+          grep -Ei 'domain|allowlist|not allowed|blocked' deny.log
+          echo 'PASS T02'
+          "$AB" open http://127.0.0.1:8765/
+          "$AB" find role link click --name Next
+          "$AB" snapshot | grep -F NAVIGATION_OK
+          echo 'PASS T04'
+          "$AB" open http://127.0.0.1:8765/
+          "$AB" fill '#field' SYNTHETIC_VALUE_456
+          "$AB" find role button click --name Submit
+          "$AB" get text '#result' | grep -Fx SYNTHETIC_VALUE_456
+          echo 'PASS T05'
+          "$AB" close
