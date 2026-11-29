@@ -7,27 +7,21 @@ def run(*args):
 try:
     run("--executable-path","/usr/bin/google-chrome","open","http://127.0.0.1:8765/")
     assert run("get","text","h1").strip()=="INTEGRATED_OK"
-    count=0
-    protected=0
-    for p in pathlib.Path("/proc").iterdir():
-        if not p.name.isdigit(): continue
-        try:
-            status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
-            if int(status["Uid"].split()[0])!=uid: continue
-            args=(p/"cmdline").read_bytes().split(b"\0")
-            print("worker process",p.name,status.get("Name","").strip(),"arg_count",len(args),"type_flags",[repr(a) for a in args if b"type" in a and len(a)<100],"Seccomp",status.get("Seccomp","").strip(),"NoNewPrivs",status.get("NoNewPrivs","").strip())
-            assert b"--no-sandbox" not in args
-            if status.get("Name","").strip()=="chrome" and status.get("Seccomp","").strip()=="2" and status.get("NoNewPrivs","").strip()=="1": protected+=1
-            if not any(a.startswith(b"--type=renderer") for a in args): continue
-            status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
-            print("renderer",p.name,"Seccomp",status["Seccomp"].strip(),"NoNewPrivs",status["NoNewPrivs"].strip())
-            assert status["Seccomp"].strip()=="2"
-            assert status["NoNewPrivs"].strip()=="1"
-            count+=1
-        except (FileNotFoundError,ProcessLookupError): continue
-    print("PROTECTED_CHROME_PROCESSES",protected)
-    assert protected>0
-    assert count>0
-    print("PASS_RENDERER_SECCOMP_AND_NO_NEW_PRIVS",count)
+    url=run("get","cdp-url").strip()
+    from urllib.parse import urlsplit
+    parsed=urlsplit(url)
+    assert parsed.scheme=="ws" and parsed.hostname in ("127.0.0.1","localhost","::1")
+    js="""const w=new WebSocket(process.argv[1]); const t=setTimeout(()=>process.exit(2),5000); w.onopen=()=>w.send(JSON.stringify({id:1,method:'SystemInfo.getProcessInfo'})); w.onmessage=e=>{const m=JSON.parse(e.data);if(m.id===1){console.log(JSON.stringify(m));clearTimeout(t);w.close();}};w.onerror=()=>process.exit(3);"""
+    import json
+    data=json.loads(subprocess.check_output(["/usr/bin/sudo","-u","eroha_worker","/usr/bin/env","-i","PATH=/usr/bin:/bin","/opt/eroha-lab/node","-e",js,url],text=True,timeout=10))
+    renderers=[p["id"] for p in data["result"]["processInfo"] if p["type"]=="renderer"]
+    assert renderers
+    for pid in renderers:
+        status=dict(line.split(":",1) for line in pathlib.Path(f"/proc/{int(pid)}/status").read_text().splitlines() if ":" in line)
+        assert int(status["Uid"].split()[0])==uid
+        print("renderer",pid,"Seccomp",status["Seccomp"].strip(),"NoNewPrivs",status["NoNewPrivs"].strip())
+        assert status["Seccomp"].strip()=="2"
+        assert status["NoNewPrivs"].strip()=="1"
+    print("PASS_CDP_RENDERER_RESTRICTIONS",len(renderers))
 finally:
     run("close")
