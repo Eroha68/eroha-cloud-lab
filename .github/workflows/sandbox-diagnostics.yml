@@ -1,0 +1,31 @@
+name: Sandbox diagnostics
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/sandbox-diagnostics.yml'
+permissions: {}
+jobs:
+  diagnose:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Inspect sandbox prerequisites without changing security policy
+        run: |
+          set -euo pipefail
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin eroha_probe
+          trap 'sudo userdel eroha_probe' EXIT
+          uname -a
+          for key in kernel.unprivileged_userns_clone kernel.apparmor_restrict_unprivileged_userns user.max_user_namespaces; do
+            sysctl "$key" || true
+          done
+          sudo aa-status || true
+          for name in google-chrome google-chrome-stable chromium chromium-browser; do
+            command -v "$name" || true
+          done
+          if sudo -u eroha_probe unshare --user --map-root-user true; then
+            echo USER_NAMESPACE_AVAILABLE
+          else
+            echo USER_NAMESPACE_BLOCKED
+          fi
+          sudo journalctl -k --since '5 minutes ago' --no-pager | grep -Ei 'apparmor|userns|denied' | tail -30 || true
