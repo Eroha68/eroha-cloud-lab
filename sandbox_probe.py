@@ -10,8 +10,10 @@ try:
     for p in pathlib.Path("/proc").iterdir():
         if not p.name.isdigit(): continue
         try:
-            if p.stat().st_uid!=os.getuid(): continue
+            status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
+            if int(status["Uid"].split()[0])!=os.getuid(): continue
             args=(p/"cmdline").read_bytes().split(b"\0")
+            print("worker process",p.name,status.get("Name","").strip(),"renderer",b"--type=renderer" in args)
             assert b"--no-sandbox" not in args
             if b"--type=renderer" not in args: continue
             status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
