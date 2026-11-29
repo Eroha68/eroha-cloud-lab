@@ -3,7 +3,7 @@ from router_v2 import execute
 BASE="http://127.0.0.1:8765/"
 AB="/opt/eroha-lab/node_modules/.bin/agent-browser"
 def browser():
-    env={"PATH":"/usr/bin:/bin","HOME":"/opt/eroha-lab/home","AGENT_BROWSER_ALLOWED_DOMAINS":"127.0.0.1"}
+    env={"PATH":"/opt/eroha-lab:/usr/bin:/bin","HOME":"/opt/eroha-lab/home","AGENT_BROWSER_ALLOWED_DOMAINS":"127.0.0.1"}
     def run(*args):
         return subprocess.check_output([AB,"--session","integrated",*args],env=env,text=True,timeout=30)
     try:
