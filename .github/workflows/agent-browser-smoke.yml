@@ -1,0 +1,34 @@
+name: Agent Browser installation smoke
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/agent-browser-smoke.yml'
+permissions: {}
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Install pinned package and browser
+        run: |
+          set -eu
+          npm install --prefix "$RUNNER_TEMP/agent-lab" --no-audit --no-fund agent-browser@0.45.0
+          AB="$RUNNER_TEMP/agent-lab/node_modules/.bin/agent-browser"
+          "$AB" --version
+          "$AB" --help
+          "$AB" install
+      - name: Synthetic browser smoke
+        run: |
+          set -eu
+          AB="$RUNNER_TEMP/agent-lab/node_modules/.bin/agent-browser"
+          mkdir -p "$RUNNER_TEMP/fixture"
+          printf '%s' '<html><title>EROHA synthetic</title><body><h1>LAB_OK_123</h1></body></html>' > "$RUNNER_TEMP/fixture/index.html"
+          python3 -m http.server 8765 --bind 127.0.0.1 --directory "$RUNNER_TEMP/fixture" &
+          server=$!
+          trap '"$AB" close || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null; then break; fi; sleep 1; done
+          "$AB" open http://127.0.0.1:8765/
+          "$AB" snapshot | tee "$RUNNER_TEMP/snapshot.txt"
+          grep -F LAB_OK_123 "$RUNNER_TEMP/snapshot.txt"
+          "$AB" close
