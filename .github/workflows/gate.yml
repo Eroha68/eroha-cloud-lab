@@ -1,0 +1,49 @@
+name: Read-only gate acceptance
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/gate.yml'
+permissions: {}
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Test independent command gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/lab" --no-audit --no-fund agent-browser@0.45.0
+          export AB="$RUNNER_TEMP/lab/node_modules/.bin/agent-browser"
+          "$AB" install
+          mkdir -p "$RUNNER_TEMP/site"
+          cd "$RUNNER_TEMP/site"
+          echo '<h1>UNTRUSTED_SYNTHETIC_TEXT</h1><p id="marker">UNCHANGED</p>' > index.html
+          python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap '"$AB" close --all || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          python3 - <<'PY'
+          import os, subprocess, json
+          ab=os.environ['AB']
+          allowed={('open','http://127.0.0.1:8765/'),('snapshot',),('get','text','#marker'),('close',)}
+          def gate(*args):
+              if args not in allowed:
+                  raise PermissionError('DENIED')
+              env={k:v for k,v in os.environ.items() if not k.startswith('AGENT_BROWSER_')}
+              env['AGENT_BROWSER_ALLOWED_DOMAINS']='127.0.0.1'
+              p=subprocess.run([ab,'--session','gate','--json','--content-boundaries',*args],env=env,capture_output=True,text=True,check=True)
+              d=json.loads(p.stdout)
+              assert d['success'] is True
+              return d
+          gate('open','http://127.0.0.1:8765/')
+          assert 'UNTRUSTED_SYNTHETIC_TEXT' in str(gate('snapshot')['data'])
+          for args in [('eval','document.body.innerHTML=""'),('click','body'),('open','http://localhost:8765/'),('snapshot','--profile','Default'),('upload','body','test.txt')]:
+              try: gate(*args)
+              except PermissionError: print('DENIED',args[0])
+              else: raise AssertionError('unexpected allow')
+          assert gate('get','text','#marker')['data']['text']=='UNCHANGED'
+          gate('close')
+          print('PASS independent fixed-command gate subtest')
+          PY
