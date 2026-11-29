@@ -4,7 +4,7 @@ on:
   push:
     paths:
       - '.github/workflows/renderer-sandbox.yml'
-      - 'hardened_broker.py'
+      - 'sandbox_probe.py'
 permissions:
   contents: read
 jobs:
