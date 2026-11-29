@@ -7,7 +7,7 @@ def browser():
     def run(*args):
         return subprocess.check_output([AB,"--session","integrated",*args],env=env,text=True,timeout=30)
     try:
-        run("open",BASE)
+        run("--executable-path","/usr/bin/google-chrome","open",BASE)
         return run("get","text","h1").strip()
     finally:
         run("close")

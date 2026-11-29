@@ -28,7 +28,8 @@ jobs:
           sudo chmod 700 /opt/eroha-lab/node_modules
           sudo chgrp eroha_worker /opt/eroha-lab/node_modules
           sudo chmod 750 /opt/eroha-lab/node_modules
-          sudo -u eroha_worker env HOME=/opt/eroha-lab/home /opt/eroha-lab/node_modules/.bin/agent-browser install
+          test -x /usr/bin/google-chrome
+          /usr/bin/google-chrome --version
           mkdir -p "$RUNNER_TEMP/site"
           echo '<h1>INTEGRATED_OK</h1>' > "$RUNNER_TEMP/site/index.html"
           python3 -m http.server 8765 --directory "$RUNNER_TEMP/site" --bind 127.0.0.1 >/dev/null 2>&1 &
