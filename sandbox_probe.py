@@ -1,0 +1,26 @@
+import os,subprocess,pathlib
+env={"HOME":"/opt/eroha-lab/home","PATH":"/opt/eroha-lab:/usr/bin:/bin","AGENT_BROWSER_ALLOWED_DOMAINS":"127.0.0.1"}
+ab="/opt/eroha-lab/node_modules/.bin/agent-browser"
+def run(*args):
+    return subprocess.check_output([ab,"--session","sandboxprobe",*args],env=env,text=True,timeout=30)
+try:
+    run("--executable-path","/usr/bin/google-chrome","open","http://127.0.0.1:8765/")
+    assert run("get","text","h1").strip()=="INTEGRATED_OK"
+    count=0
+    for p in pathlib.Path("/proc").iterdir():
+        if not p.name.isdigit(): continue
+        try:
+            if p.stat().st_uid!=os.getuid(): continue
+            args=(p/"cmdline").read_bytes().split(b"\0")
+            assert b"--no-sandbox" not in args
+            if b"--type=renderer" not in args: continue
+            status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
+            print("renderer",p.name,"Seccomp",status["Seccomp"].strip(),"NoNewPrivs",status["NoNewPrivs"].strip())
+            assert status["Seccomp"].strip()=="2"
+            assert status["NoNewPrivs"].strip()=="1"
+            count+=1
+        except (FileNotFoundError,ProcessLookupError): continue
+    assert count>0
+    print("PASS_RENDERER_SECCOMP_AND_NO_NEW_PRIVS",count)
+finally:
+    run("close")
