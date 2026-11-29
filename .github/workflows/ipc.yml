@@ -1,0 +1,34 @@
+name: Authenticated local IPC
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/ipc.yml'
+      - 'ipc_broker.py'
+      - 'ipc_client.py'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          for u in eroha_worker eroha_client eroha_other; do sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$u"; done
+          sudo install -d -m 755 /opt/eroha-lab
+          sudo install -d -m 755 -o eroha_worker /opt/eroha-lab/ipc
+          sudo install -m 644 ipc_broker.py ipc_client.py /opt/eroha-lab/
+          printf 'print("IPC_FIXTURE_OK")\n' | sudo tee /opt/eroha-lab/ipc_fixture.py >/dev/null
+          sudo -u eroha_worker /usr/bin/python3 -I /opt/eroha-lab/ipc_broker.py &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 20); do test ! -S /opt/eroha-lab/ipc/gate.sock || break; sleep 1; done
+          sudo -u eroha_other /usr/bin/python3 -I /opt/eroha-lab/ipc_client.py read_fixture DENIED_UID
+          sudo -u eroha_client /usr/bin/python3 -I /opt/eroha-lab/ipc_client.py arbitrary DENIED_OPERATION
+          sudo -u eroha_client /usr/bin/python3 -I /opt/eroha-lab/ipc_client.py read_fixture PASS
+          wait "$pid"
+          echo 'PASS synthetic peer UID and operation checks'
