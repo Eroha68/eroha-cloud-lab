@@ -1,0 +1,60 @@
+name: Router real adapter integration
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/router-integration.yml'
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exercise real HTTP and browser fallback
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/lab" --no-audit --no-fund agent-browser@0.45.0
+          export AB="$RUNNER_TEMP/lab/node_modules/.bin/agent-browser"
+          "$AB" install
+          mkdir -p "$RUNNER_TEMP/site"
+          echo '<h1 id="result">LOADING</h1><script>fetch("/data.txt").then(r=>r.text()).then(t=>document.querySelector("#result").textContent=t.trim())</script>' > "$RUNNER_TEMP/site/index.html"
+          echo ROUTER_REAL_OK > "$RUNNER_TEMP/site/data.txt"
+          python3 -m http.server 8765 --directory "$RUNNER_TEMP/site" --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap '"$AB" close --all || true; kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          python3 -B - <<'PY'
+          import os, subprocess, urllib.request, urllib.error
+          from router_v2 import execute
+          ab=os.environ['AB']
+          base='http://127.0.0.1:8765/'
+          expected='ROUTER_REAL_OK'
+          task=dict(authorized=True,synthetic=True,dynamic=True,known_endpoint=True)
+          def http(path):
+              try:
+                  with urllib.request.urlopen(base+path,timeout=3) as r:
+                      return r.read(4096).decode().strip()
+              except urllib.error.URLError as e:
+                  raise ConnectionError() from e
+          def browser():
+              env={k:v for k,v in os.environ.items() if not k.startswith('AGENT_BROWSER_')}
+              env['AGENT_BROWSER_ALLOWED_DOMAINS']='127.0.0.1'
+              def run(*args):
+                  return subprocess.check_output([ab,'--session','routerlab',*args],env=env,timeout=30,text=True)
+              try:
+                  run('open',base)
+                  run('wait','--text',expected)
+                  return run('get','text','#result').strip()
+              finally:
+                  run('close')
+          for path,trace in [('data.txt',[('HTTP','PASS')]),('missing',[('HTTP','RETRYABLE_FAILURE'),('BROWSER_LAB','PASS')]),('',[('HTTP','INVALID_RESULT'),('BROWSER_LAB','PASS')])]:
+              result=execute(task,{'HTTP':lambda:http(path),'BROWSER_LAB':browser},expected)
+              print(path or 'root',result)
+              assert result==('PASS',trace)
+          print('PASS real adapters and bounded fallback')
+          PY
