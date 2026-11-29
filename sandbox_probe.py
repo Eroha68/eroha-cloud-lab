@@ -14,7 +14,7 @@ try:
             status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
             if int(status["Uid"].split()[0])!=uid: continue
             args=(p/"cmdline").read_bytes().split(b"\0")
-            print("worker process",p.name,status.get("Name","").strip(),"renderer",any(a.startswith(b"--type=renderer") for a in args))
+            print("worker process",p.name,status.get("Name","").strip(),"arg_count",len(args),"type_flags",[repr(a) for a in args if b"type" in a and len(a)<100],"Seccomp",status.get("Seccomp","").strip(),"NoNewPrivs",status.get("NoNewPrivs","").strip())
             assert b"--no-sandbox" not in args
             if not any(a.startswith(b"--type=renderer") for a in args): continue
             status=dict(line.split(":",1) for line in (p/"status").read_text().splitlines() if ":" in line)
