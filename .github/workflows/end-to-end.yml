@@ -1,0 +1,54 @@
+name: End to end authenticated browser
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/end-to-end.yml'
+      - 'browser_broker.py'
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Exercise fixed operation under separate UID
+        run: |
+          set -euo pipefail
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin eroha_worker
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin eroha_client
+          sudo useradd --system --no-create-home --shell /usr/sbin/nologin eroha_other
+          sudo install -d -m 755 /opt/eroha-lab
+          sudo install -d -m 700 -o eroha_worker /opt/eroha-lab/home
+          sudo npm install --prefix /opt/eroha-lab --ignore-scripts --no-audit --no-fund agent-browser@0.45.0
+          sudo install -m 644 router_v2.py integrated_gate.py /opt/eroha-lab/
+          sudo install -m 755 "$(command -v node)" /opt/eroha-lab/node
+          sudo chmod 700 /opt/eroha-lab/node_modules
+          sudo chgrp eroha_worker /opt/eroha-lab/node_modules
+          sudo chmod 750 /opt/eroha-lab/node_modules
+          test -x /usr/bin/google-chrome
+          /usr/bin/google-chrome --version
+          mkdir -p "$RUNNER_TEMP/site"
+          echo '<h1>INTEGRATED_OK</h1>' > "$RUNNER_TEMP/site/index.html"
+          python3 -m http.server 8765 --directory "$RUNNER_TEMP/site" --bind 127.0.0.1 >/dev/null 2>&1 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          for i in $(seq 1 20); do if curl -fsS http://127.0.0.1:8765/ >/dev/null 2>&1; then break; fi; sleep 1; done
+          sudo install -m 644 browser_broker.py ipc_client.py /opt/eroha-lab/
+          sudo sed -i "s/settimeout(10)/settimeout(100)/" /opt/eroha-lab/ipc_client.py
+          sudo install -d -m 755 -o eroha_worker /opt/eroha-lab/ipc
+          sudo -u eroha_worker /usr/bin/python3 -I /opt/eroha-lab/browser_broker.py &
+          broker=$!
+          for i in $(seq 1 20); do test ! -S /opt/eroha-lab/ipc/gate.sock || break; sleep 1; done
+          sudo -u eroha_other /usr/bin/python3 -I /opt/eroha-lab/ipc_client.py read_fixture DENIED_UID
+          sudo -u eroha_client /usr/bin/python3 -I /opt/eroha-lab/ipc_client.py arbitrary DENIED_OPERATION
+          sudo -u eroha_client /usr/bin/python3 -I /opt/eroha-lab/ipc_client.py read_fixture PASS
+          wait "$broker"
+          if sudo -u eroha_worker /usr/bin/python3 -B /opt/eroha-lab/integrated_gate.py arbitrary; then exit 1; fi
+          if sudo -u eroha_client test -x /opt/eroha-lab/node_modules/.bin/agent-browser; then exit 1; fi
+          if sudo -u eroha_client test -r /opt/eroha-lab/home; then exit 1; fi
+          if sudo -u eroha_client test -w /opt/eroha-lab/integrated_gate.py; then exit 1; fi
+          echo 'PASS isolated worker, fixed operation, protected executable and home'
